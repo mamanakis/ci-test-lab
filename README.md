@@ -17,6 +17,36 @@ workflow edit, target-repo Actions workflow, or source credential is needed.
 This is for **public, trusted test code**. Read [SECURITY.md](SECURITY.md) before
 registering a source. No workflow or test process needs a repo-write credential.
 
+## How a remote test runs
+
+The [Remote test workflow](.github/workflows/remote-test.yml) runs in the lab
+repo, while the code under test stays in the source repo. Dispatch returns
+a run ID without waiting for the test to finish.
+
+```mermaid
+sequenceDiagram
+    participant Agent as Agent on Windows
+    participant Lab as CI test lab Actions
+    participant Job as Hosted test job
+    participant Source as Public source repo
+    opt Source code changed
+        Agent->>Source: Push test branch using the source Git credential
+    end
+    Agent->>Lab: Dispatch source repo, ref, and test arguments
+    Lab-->>Agent: Return run ID and URL
+    Lab->>Job: Start the selected runner profile
+    Agent->>Lab: Optionally poll status by run ID
+    Job->>Source: Fetch the approved ref over HTTPS without a credential
+    Source-->>Job: Return source at the tested commit
+    Job->>Job: Run the requested test
+    Job-->>Lab: Upload result.json, run.log, and optional JUnit XML
+    Agent->>Lab: Download available artifacts by run ID
+    Lab-->>Agent: Return artifacts for that run attempt
+```
+
+The dispatch credential stays with the agent's `gh` process. It is separate
+from the source Git credential and is not passed to the test job.
+
 ## 1. Publish the runner from a blank slate
 
 Unzip, open **PowerShell 7** inside the `ci-test-runner` directory (the one with
@@ -299,6 +329,39 @@ is collected as an optional report. Inputs and output are public. Don't pass
 secrets or full live environment data. Using third-party runtimes or packages
 requires your organization's approval where applicable.
 
+### How the job chooses an environment
+
+Native profiles do not need a devcontainer declaration. For the optional
+Linux devcontainer profile, the job checks the declaration before it pulls an
+image or builds a Dockerfile.
+
+```mermaid
+flowchart TD
+    Request["Validate source repo, ref, and test inputs"]
+    Request -->|Rejected| Policy["policy_rejected"]
+    Request -->|Allowed| Fetch["Fetch source and record the tested SHA"]
+    Fetch -->|Fetch fails| SourceFailed["source_failed"]
+    Fetch -->|SHA is not a published branch tip| Policy
+    Fetch -->|Fetched| Project["Validate the selected project path"]
+    Project -->|Rejected| Policy
+    Project -->|Valid| Profile{"Which profile?"}
+    Profile -->|Linux, Windows, or macOS| Native["Use the native hosted environment"]
+    Profile -->|Devcontainer| Config["Check devcontainer.json and image or build policy"]
+    Config -->|Rejected| Policy
+    Config -->|Allowed| Container["Pull image or build Dockerfile, then start container"]
+    Container -->|Container setup fails| SetupFailed["setup_failed"]
+    Native --> Setup["Set up test dependencies as requested"]
+    Container --> Setup
+    Setup -->|Setup fails| SetupFailed
+    Setup -->|Ready| Test["Run the test in the selected environment"]
+    Test -->|Passes| Passed["passed"]
+    Test -->|Fails| TestFailed["test_failed"]
+```
+
+These are runner statuses in `result.json`, not GitHub's run conclusions. The
+workflow attempts to upload diagnostics on ordinary failures; canceled or
+timed-out jobs may not have an artifact.
+
 ### Devcontainer mode: deliberately limited v1
 
 The runner consumes a practical single-container subset of `devcontainer.json`
@@ -356,6 +419,20 @@ digests and dependency lockfiles if you need repeatable toolchains.
   To exercise real Docker plus pytest from a Linux checkout with `docker`,
   registry access, and access to PyPI, set `CI_TEST_LIVE_SMOKE=1` and run the
   same test command. Do not use a shared or persistent runner for target code.
+
+### How the lab verifies itself
+
+The [Verify runner workflow](.github/workflows/verify.yml) checks changes to
+the lab itself. It is separate from agent-dispatched tests of source repos.
+
+```mermaid
+flowchart TD
+    Change["Push to main or open/update a pull request"]
+    Change --> Matrix["Start Linux, Windows, and macOS verification jobs"]
+    Matrix --> Checks["Check workflow conventions and run the harness tests"]
+    Checks -->|Windows| PowerShell["Check PowerShell client syntax"]
+    Checks -->|Linux push to main| Smoke["Run hosted pytest and Docker smoke tests"]
+```
 
 ### References
 
