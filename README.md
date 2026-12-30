@@ -409,12 +409,14 @@ Containers CLI, and it never starts a Codespace. It understands:
   `dockerfile` and optional `context`. Build paths resolve relative to the
   declaration and must stay inside the selected project. Dockerfile builds
   require explicit per-source opt-in. The image must be Linux and have a POSIX
-  shell, core utilities, and the tools used by the test. Put OS-level setup
-  in the Dockerfile or a reviewed public image.
+  shell, core utilities (including `tar` with `-o` support in extract mode),
+  and the test tools. The configured user needs a writable `/tmp`. Put OS-level
+  setup in the Dockerfile or a reviewed public image.
 - Optional `remoteUser` (preferred) or `containerUser`; the image user is used
   otherwise. Editor/port metadata and user-UID update or command-override
   settings listed in `runner/policy.py` are accepted but ignored. No ports are
-  published. Files are copied, not bind-mounted from the host.
+  published. Source files are unpacked as the configured test user, not
+  bind-mounted from the host. No extra container capabilities are granted.
 - No Features, Compose, lifecycle commands (including `initializeCommand`),
   arbitrary mounts, privileged mode, arbitrary `runArgs`, or forwarded host
   environment. Unknown keys fail closed with the key name **before build or

@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -218,11 +219,29 @@ class DockerPlanTest(unittest.TestCase):
             temp = Path(directory)
             reports = temp / 'reports'
             reports.mkdir()
+            source = temp / 'source'
+            project = source / 'example'
+            project.mkdir(parents=True)
+            (project / 'test.py').write_bytes(b'# fixture\n')
+            (source / '.fixture').write_bytes(b'hidden\n')
+            archive_members = {}
+
+            def command(argv, **kwargs):
+                if 'tar' in argv:
+                    with tarfile.open(fileobj=kwargs['stdin'], mode='r:') as archive:
+                        for name in ('example/test.py', '.fixture'):
+                            member = archive.extractfile(name)
+                            self.assertIsNotNone(member)
+                            archive_members[name] = member.read()
+                if argv[:2] == ['docker', 'cp']:
+                    Path(argv[-1]).write_bytes(b'<testsuites/>')
+                return 0
+
             log = mock.Mock()
-            log.cmd.return_value = 0
+            log.cmd.side_effect = command
             state = {'status': 'setup_failed'}
             main.run_container({'project_dir': 'example'}, {'image': 'python:3.12-slim', 'user': 'dev'},
-                               temp / 'source', temp, reports, log, [], ['python3', 'test.py', 'a;b'], state)
+                               source, temp, reports, log, [], ['python3', 'test.py', 'a;b'], state)
             commands = [[str(v) for v in call.args[0]] for call in log.cmd.call_args_list]
             self.assertEqual(commands[0], ['docker', 'pull', 'python:3.12-slim'])
             create = commands[1]
@@ -230,6 +249,22 @@ class DockerPlanTest(unittest.TestCase):
             self.assertNotIn('--privileged', create)
             self.assertIn('--cap-drop=ALL', create)
             self.assertEqual(create[create.index('--user') + 1], 'dev')
+            self.assertIn('--security-opt=no-new-privileges', create)
+            container = create[create.index('--name') + 1]
+            mkdir = ['docker', 'exec', container, 'mkdir', '-m', '700', main.SOURCE, main.REPORTS]
+            untar = ['docker', 'exec', '-i', container, 'tar', '-xof', '-', '-C', main.SOURCE]
+            self.assertIn(mkdir, commands)
+            self.assertIn(untar, commands)
+            self.assertLess(commands.index(mkdir), commands.index(untar))
+            self.assertEqual(archive_members, {'example/test.py': b'# fixture\n', '.fixture': b'hidden\n'})
+            for args in (arg for arg in commands if arg[:2] == ['docker', 'exec']):
+                self.assertNotIn('--user', args)
+                self.assertNotIn('--privileged', args)
+                self.assertNotIn('chmod', args)
+            report_path = main.REPORTS + '/junit.xml'
+            self.assertIn(['docker', 'exec', container, 'test', '-f', report_path], commands)
+            self.assertEqual([c[2] for c in commands if c[:2] == ['docker', 'cp']], [container + ':' + report_path])
+            self.assertEqual((reports / 'junit.xml').read_bytes(), b'<testsuites/>')
             inside = next(c for c in commands if '--workdir' in c)
             self.assertEqual(inside[-3:], ['python3', 'test.py', 'a;b'])
             self.assertEqual(inside[3], main.SOURCE + '/example')

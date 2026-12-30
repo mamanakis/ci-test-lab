@@ -1,4 +1,5 @@
 import os
+import tempfile
 import unittest
 
 
@@ -7,7 +8,9 @@ class ContainerSmoke(unittest.TestCase):
         reports = os.environ['CI_TEST_RESULTS_DIR']
         self.assertEqual(reports, '/tmp/ci-runner-reports')
         self.assertTrue(os.path.isdir(reports))
-        self.assertTrue(os.access(reports, os.W_OK))
+        with tempfile.TemporaryFile(dir=reports) as probe:
+            self.assertEqual(probe.write(b"report probe"), 12)
 
     def test_checkout_writable(self):
-        self.assertTrue(os.access('.', os.W_OK))
+        with tempfile.TemporaryFile(dir=".") as probe:
+            self.assertEqual(probe.write(b"checkout probe"), 14)
