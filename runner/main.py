@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -70,11 +71,11 @@ class Log:
         with self.destination.open("a", encoding="utf-8") as fh:
             fh.write(data)
 
-    def cmd(self, argv, cwd=None, env=None, required=True):
+    def cmd(self, argv, cwd=None, env=None, required=True, *, stdin=subprocess.DEVNULL):
         argv = [str(a) for a in argv]
         self.write("\n$ " + shlex.join(argv) + "\n")
         try:
-            with subprocess.Popen(argv, cwd=cwd, env=env or env_for_child(), stdin=subprocess.DEVNULL,
+            with subprocess.Popen(argv, cwd=cwd, env=env or env_for_child(), stdin=stdin,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
                 assert proc.stdout is not None
                 for chunk in iter(lambda: proc.stdout.readline(8192), b""):
@@ -195,6 +196,21 @@ def prepare_plan(request, project, temp, reports, in_container):
     return prep, command + args
 
 
+def stage_container_checkout(identifier, source, temp, log):
+    # docker exec inherits the container's configured user. Let that user own
+    # the extracted files rather than restoring host IDs or changing permissions
+    # after docker cp under --cap-drop=ALL.
+    log.cmd(["docker", "exec", identifier, "mkdir", "-m", "700", SOURCE, REPORTS])
+    with tempfile.TemporaryFile(dir=temp) as stream:
+        with tarfile.open(fileobj=stream, mode="w", dereference=False) as archive:
+            for child in sorted(source.iterdir()):
+                archive.add(child, arcname=child.name)
+        stream.seek(0)
+        # -o in extract mode means do not restore archive ownership (GNU/BusyBox).
+        log.cmd(["docker", "exec", "-i", identifier, "tar", "-xof", "-", "-C", SOURCE],
+                stdin=stream)
+
+
 def run_container(request, plan, source, temp, test_reports, log, setup, command, state):
     image = plan.get("image")
     identifier = "ci-test-" + secrets.token_hex(8)
@@ -212,10 +228,7 @@ def run_container(request, plan, source, temp, test_reports, log, setup, command
     try:
         log.cmd(create)
         log.cmd(["docker", "start", identifier])
-        root = ["docker", "exec", "--user", "0", identifier]
-        log.cmd(root + ["mkdir", "-p", SOURCE, REPORTS])
-        log.cmd(["docker", "cp", str(source) + "/.", identifier + ":" + SOURCE])
-        log.cmd(root + ["chmod", "-R", "a+rwX", SOURCE, REPORTS])
+        stage_container_checkout(identifier, source, temp, log)
         wrapped = ["docker", "exec", "--workdir", cwd, identifier]
         for part in setup:
             log.cmd(wrapped + part)
@@ -226,7 +239,7 @@ def run_container(request, plan, source, temp, test_reports, log, setup, command
             # Copy a single known file. Do not follow a source-created symlink.
             tmp = temp / "container-junit.xml"
             in_container = REPORTS + "/junit.xml"
-            if log.cmd(root + ["test", "-f", in_container], required=False) == 0:
+            if log.cmd(["docker", "exec", identifier, "test", "-f", in_container], required=False) == 0:
                 if log.cmd(["docker", "cp", identifier + ":" + in_container, tmp], required=False) == 0:
                     if not tmp.is_symlink() and tmp.is_file() and tmp.stat().st_size <= LIMIT:
                         shutil.copyfile(tmp, test_reports / "junit.xml")
@@ -271,7 +284,7 @@ def execute(inputs, own_repo, policy, reports, fetch_source=fetch):
             state.update(status="passed", exit_code=0)
         except Rejected as exc:
             state.update(status="policy_rejected", detail=str(exc))
-        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        except (OSError, RuntimeError, subprocess.SubprocessError, tarfile.TarError) as exc:
             state["detail"] = str(exc)
             if isinstance(exc, Failed):
                 state["exit_code"] = exc.code
