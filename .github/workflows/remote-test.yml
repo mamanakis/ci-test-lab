@@ -1,0 +1,78 @@
+name: Remote test
+run-name: Remote test / ${{ inputs.source_repo }} @ ${{ inputs.source_ref }} / ${{ inputs.profile }} / ${{ inputs.test }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: Allowlisted public GitHub.com owner/repo
+        required: true
+        type: string
+      source_ref:
+        description: Source branch or full commit SHA (not the dispatcher branch)
+        required: true
+        type: string
+      profile:
+        description: Execution environment
+        type: choice
+        default: linux
+        options: [linux, windows, macos, devcontainer]
+      test:
+        description: Framework adapter or entrypoint
+        type: choice
+        default: pytest
+        options: [pytest, unittest, npm, go, cargo, entrypoint]
+      project_dir:
+        description: Repo-relative project directory, defaults to repo root
+        type: string
+        default: '.'
+      entrypoint:
+        description: Project-relative script file, only for test=entrypoint
+        type: string
+      args_json:
+        description: JSON array of arguments, e.g. ["-k", "smoke"]
+        type: string
+        default: '[]'
+      setup:
+        description: Dependency installation mode
+        type: choice
+        default: auto
+        options: [auto, none, python-project]
+      devcontainer_config:
+        description: Optional project-relative devcontainer.json override
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","windows":"windows-2022","macos":"macos-15","devcontainer":"ubuntu-24.04"}')[inputs.profile] || 'ubuntu-24.04' }}
+    timeout-minutes: 25
+    steps:
+      - name: Check out the runner implementation (not the target)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Set up controller Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.12'
+      - name: Validate, fetch and test
+        id: run_test
+        env:
+          CI_TEST_ARTIFACT_DIR: ${{ runner.temp }}/ci-test-artifacts
+          PYTHONIOENCODING: utf-8
+        run: python -m runner.main
+      - name: Upload results, including failure diagnostics
+        if: ${{ !cancelled() && (steps.run_test.outcome == 'success' || steps.run_test.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ci-test-artifacts/result.json
+            ${{ runner.temp }}/ci-test-artifacts/run.log
+            ${{ runner.temp }}/ci-test-artifacts/junit.xml
+          if-no-files-found: warn
+          retention-days: 7

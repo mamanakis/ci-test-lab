@@ -1,0 +1,6 @@
+{
+  "name": "CI Dockerfile fixture",
+  // A minimal shared devcontainer declaration. No tools are required from the host.
+  "build": { "dockerfile": "Dockerfile", "context": ".." },
+  "remoteUser": "runner",
+}
