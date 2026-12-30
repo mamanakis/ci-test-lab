@@ -6,7 +6,8 @@ commit SHA, and test arguments**. The runner fetches that source, runs the test
 on a fresh hosted machine, and returns a run ID and reports. No per-run file,
 workflow edit, target-repo Actions workflow, or source credential is needed.
 
-- **Native**: Linux (Ubuntu 24.04), Windows (Server 2022), and macOS 15 (Arm).
+- **Native**: Linux (Ubuntu 24.04) and Windows (Server 2022). macOS 15 (Arm)
+  is available only by explicit dispatch and independent approval.
 - **Test adapters**: pytest, unittest, npm, Go, Cargo, or a repo-owned script.
 - **Optional Linux devcontainer**: an allowlisted image or an opted-in
   Dockerfile from the source ref. Nothing is required in native mode.
@@ -34,6 +35,9 @@ sequenceDiagram
     end
     Agent->>Lab: Dispatch source repo, ref, and test arguments
     Lab-->>Agent: Return run ID and URL
+    opt macOS was requested
+        Lab->>Lab: Wait for and verify independent approval
+    end
     Lab->>Job: Start the selected runner profile
     Agent->>Lab: Optionally poll status by run ID
     Job->>Source: Fetch the approved ref over HTTPS without a credential
@@ -166,7 +170,7 @@ to the second call. To exercise pytest or failure collection:
 
 The last command is **expected to fail** with test exit code 7; the client
 fetches the artifact before signaling failure. `verify.yml` runs the offline
-harness tests on all three hosted OSes and a real pytest/Docker smoke on pushes
+harness tests on Linux and Windows and a real pytest/Docker smoke on pushes
 to `main` on Ubuntu.
 
 ## 3. Test a branch in a different public repo
@@ -290,7 +294,7 @@ fetch a newer commit because the source branch is an input, not the workflow ref
 | Input | How to use it |
 |---|---|
 | `source_repo`, `source_ref` | Required: allowlisted `owner/repo` and a branch (`main`, `feature/x`), `refs/heads/...`, or full SHA at a published branch tip. No raw remote URL. |
-| `profile` | `linux` (default), `windows`, `macos`, or `devcontainer`. Native profiles use the ordinary hosted image and Python 3.12; other tool versions are those shipped on the image. Use Docker or a repo-owned setup script for additional versions. |
+| `profile` | `linux` (default), `windows`, `macos` ([approval required](#macos-optional-human-approved-runs)), or `devcontainer`. Native profiles use the ordinary hosted image and Python 3.12; other tool versions are those shipped on the image. Use Docker or a repo-owned setup script for additional versions. |
 | `test` | `pytest` (default), `unittest`, `npm`, `go`, `cargo`, or `entrypoint`. |
 | `project_dir` | Repo-relative working directory, default `.`. Paths use `/`, including from Windows. |
 | `entrypoint` | Required only for `test=entrypoint`: checked-in file relative to `project_dir`. `.py`, `.ps1`, `.js`, `.mjs`, `.cjs`, or `.sh` (Linux/macOS/container). The runtime must exist on the chosen runner or in the image. |
@@ -306,7 +310,37 @@ fetch a newer commit because the source branch is an input, not the workflow ref
 | **Go / Cargo** | `go test ./...` or `cargo test`; with explicit Go args, include a package path as needed. Toolchains fetch their normal public dependencies. |
 | **entrypoint** | Runs a committed script with a known interpreter and separate argv. The script owns dependency setup and test selection; use this for Pester, `mise run test`, custom builds, or requirements beyond the built-in adapters. |
 
-Example PowerShell entrypoint for a source repo that already provisions Pester:
+### macOS: optional, human-approved runs
+
+macOS is not part of the push or pull-request verification matrix. To run a
+macOS test, a maintainer must first configure an Actions environment:
+
+1. Open **Settings → Environments** and create or edit `macos-approval`.
+2. Enable **Required reviewers** and add a human reviewer. Enable **Prevent
+   self-review**, and disable **Allow administrators to bypass configured
+   protection rules**. Under deployment branches and tags, allow only the
+   lab's default branch. Do not store secrets in this environment.
+3. Dispatch **Remote test** with the `macos` profile. An authorized reviewer
+   who did not dispatch it must use **Review deployments → Approve and
+   deploy** on that run. The Ubuntu approval job verifies GitHub's recorded
+   approval before the test can reach a macOS runner. The approval job does
+   not check out or execute the target source.
+
+If the agent dispatches as your GitHub identity (including through your PAT),
+you cannot also approve that request. Keep the approval identity separate
+from the credentials available to the agent. If there is no separate reviewer,
+leave macOS unused. A missing or unprotected environment, an unverified or
+rejected approval, and reruns cannot start macOS. Submit a fresh request for
+another macOS attempt; a skipped rerun is not test evidence. Do not rerun old
+workflow revisions from before this gate existed.
+
+The required **Verify runner** checks are Linux and Windows only. Remove
+any existing `test (macos-15)` requirement from the default-branch ruleset
+before merging this change; GitHub will no longer receive that check.
+
+### PowerShell entrypoint example
+
+This example assumes the source repo already provisions Pester:
 
 ```powershell
 # ci/test.ps1 in the source repo
@@ -337,7 +371,10 @@ image or builds a Dockerfile.
 
 ```mermaid
 flowchart TD
-    Request["Validate source repo, ref, and test inputs"]
+    Dispatch["Dispatch a remote test"] -->|Non-macOS| Request["Validate source repo, ref, and test inputs"]
+    Dispatch -->|macOS| Approval["Verify independent approval on Ubuntu"]
+    Approval -->|Verified| Request
+    Approval -->|Not verified| Blocked["No macOS runner starts"]
     Request -->|Rejected| Policy["policy_rejected"]
     Request -->|Allowed| Fetch["Fetch source and record the tested SHA"]
     Fetch -->|Fetch fails| SourceFailed["source_failed"]
@@ -345,7 +382,7 @@ flowchart TD
     Fetch -->|Fetched| Project["Validate the selected project path"]
     Project -->|Rejected| Policy
     Project -->|Valid| Profile{"Which profile?"}
-    Profile -->|Linux, Windows, or macOS| Native["Use the native hosted environment"]
+    Profile -->|Linux, Windows, or approved macOS| Native["Use the native hosted environment"]
     Profile -->|Devcontainer| Config["Check devcontainer.json and image or build policy"]
     Config -->|Rejected| Policy
     Config -->|Allowed| Container["Pull image or build Dockerfile, then start container"]
@@ -428,7 +465,7 @@ the lab itself. It is separate from agent-dispatched tests of source repos.
 ```mermaid
 flowchart TD
     Change["Push to main or open/update a pull request"]
-    Change --> Matrix["Start Linux, Windows, and macOS verification jobs"]
+    Change --> Matrix["Start Linux and Windows verification jobs"]
     Matrix --> Checks["Check workflow conventions and run the harness tests"]
     Checks -->|Windows| PowerShell["Check PowerShell client syntax"]
     Checks -->|Linux push to main| Smoke["Run hosted pytest and Docker smoke tests"]
